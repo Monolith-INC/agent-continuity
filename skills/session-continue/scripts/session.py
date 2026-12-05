@@ -12,17 +12,20 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from session_codec import decode, document, encode, request
-from session_model import Failure, Ready
+from session_model import Failure, Ready, Revision
 from session_store import session_task
 
 
-def reply(result: Ready | Failure, root: Path) -> dict:
+def reply(result: Ready | Revision | Failure, root: Path) -> dict:
     match result:
         case Failure(code=code, recovery=recovery):
             return {"ok": False, "code": code, "recovery": recovery, "workMayContinue": True}
-        case Ready(session=saved, writes=writes, disposition=disposition):
+        case Revision(revision=revision):
+            return {"ok": True, "revision": revision}
+        case Ready(session=saved, writes=writes, disposition=disposition, revision=revision):
             return {"ok": True, "disposition": disposition, "session": document(saved), "root": str(root),
-                    "saved": tuple(s.id for s in writes), "approvalsAreHistorical": True}
+                    "saved": tuple(s.id for s in writes), "approvalsAreHistorical": True,
+                    **({"revision": revision} if revision is not None else {})}
 
 
 def run(args) -> dict:

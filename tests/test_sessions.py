@@ -130,6 +130,71 @@ class SessionModelTests(unittest.TestCase):
 
 
 class SessionStoreTests(unittest.TestCase):
+    def test_read_revision_does_not_create_files_and_is_scoped_to_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            root = project / "sessions"
+            read = replace(BASE, operation="revision")
+            initial = execute(project, root, read, 1000)
+            self.assertFalse(root.exists())
+            self.assertEqual(execute(project, root, read, 2000), initial)
+            self.assertNotEqual(execute(project, root, replace(read, chat="other"), 1000), initial)
+            saved = execute(project, root, replace(BASE, operation="checkpoint", event=EVENT,
+                                                  expected_revision=initial.revision), 3000)
+            self.assertEqual(saved.disposition, "recorded")
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            current = execute(project, root, read, 4000)
+            self.assertNotEqual(current, initial)
+            self.assertEqual(current.revision, saved.revision)
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_stale_checkpoint_preserves_files_even_at_rollover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            root = project / "sessions"
+            first = execute(project, root, BASE, 1000)
+            checkpoint = replace(BASE, operation="checkpoint", event=EVENT)
+            execute(project, root, checkpoint, 2000)
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            stale = replace(checkpoint, event=replace(EVENT, id="pending"), expected_revision=first.revision)
+            self.assertEqual(execute(project, root, stale, 1000 + EIGHT_HOURS).code, "stale-revision")
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_conditional_replay_and_conflict_keep_their_existing_meaning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            root = project / "sessions"
+            first = execute(project, root, BASE, 1000)
+            checkpoint = replace(BASE, operation="checkpoint", event=EVENT, expected_revision=first.revision)
+            execute(project, root, checkpoint, 2000)
+            execute(project, root, replace(checkpoint, event=replace(EVENT, id="later"), expected_revision=None), 3000)
+            replay = execute(project, root, checkpoint, 4000)
+            self.assertEqual(replay.disposition, "already-recorded")
+            self.assertIsNone(replay.revision)
+            conflict = replace(checkpoint, event=replace(EVENT, outcome="failed"))
+            self.assertEqual(execute(project, root, conflict, 5000).code, "event-conflict")
+
+    def test_conditional_checkpoint_accepts_revision_over_public_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(__file__).resolve().parents[1] / "skills/session-continue/scripts/session.py"
+            base = {"operation": "revision", "chat": BASE.chat, "checkout": tmp}
+
+            def call(payload):
+                response = subprocess.run([sys.executable, str(script), "--project", tmp, "--root", "sessions"],
+                                          input=json.dumps(payload), text=True, capture_output=True)
+                return response.returncode, json.loads(response.stdout)
+
+            status, preview = call(base)
+            self.assertEqual(status, 0, preview)
+            self.assertFalse((Path(tmp) / "sessions").exists())
+            options = {"expectedRevision": preview["revision"]}
+            self.assertEqual(call({**base, **options, "operation": "continue"})[1]["code"], "invalid-revision")
+            event = {"id": "conditional", "kind": "task", "outcome": "succeeded",
+                     "progress": {"orientation": [], "decisions": [], "evidence": [], "unfinished": []}}
+            status, saved = call({**base, **options, "operation": "checkpoint", "event": event})
+            self.assertEqual(status, 0, saved)
+            self.assertNotEqual(preview["revision"], saved["revision"])
+
     def test_public_command_does_not_mutate_its_installed_skill(self):
         with tempfile.TemporaryDirectory() as tmp:
             import shutil

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0
+
+- Read a journal revision without creating session files.
+- Check a supplied revision under the writer lock before saving a checkpoint. Preserve existing replay behavior.
+
 ## 0.13.0
 
 - Add session continuation, checkpoint and recovery skills backed by one standard-library Python runtime.

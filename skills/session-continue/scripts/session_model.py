@@ -81,6 +81,7 @@ class Request:
     intention: str = ""
     confirm_change: bool = False
     event: Event | None = None
+    expected_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,12 @@ class Ready:
     session: Session
     writes: tuple[Session, ...]
     disposition: str
+    revision: str | None = None
+
+
+@dataclass(frozen=True)
+class Revision:
+    revision: str
 
 
 def identity(text: str) -> str:
@@ -187,10 +194,13 @@ def checkpoint(ready: Ready, event: Event, now: int) -> Ready:
             return Ready(ended, tuple(s for s in ready.writes if s.id != ended.id) + (ended,), "recorded")
 
 
-def plan(request: Request, sessions: tuple[Session, ...], issues: tuple[str, ...], now: int, seed: Session | None = None) -> Ready | Failure:
+def plan(request: Request, sessions: tuple[Session, ...], issues: tuple[str, ...], now: int,
+         seed: Session | None = None, revision: str | None = None) -> Ready | Failure:
     match existing_event(request, sessions):
         case Ready() | Failure() as result:
             return result
+        case None if request.expected_revision is not None and request.expected_revision != revision:
+            return Failure("stale-revision", "Reload the current journal before preparing another checkpoint. Saved progress is unchanged.")
         case None:
             return apply_event(advance(request, sessions, issues, now, seed), request.event, now)
 
