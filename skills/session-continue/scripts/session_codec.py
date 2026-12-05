@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from session_model import Active, Closed, EVENT_KINDS, Event, Failure, Progress, Receipt, Recorded, Request, Session
 
@@ -49,10 +49,20 @@ def valid_path(path: str) -> bool:
 
 def request(value: object) -> Request | Failure:
     match value:
-        case {"operation": op, "chat": chat, "checkout": checkout} if op in ("continue", "checkpoint", "recover") and text(chat) and text(checkout):
-            return request_options(value, op, chat, checkout)
+        case {"operation": op, "chat": chat, "checkout": checkout} if op in ("continue", "checkpoint", "recover", "revision") and text(chat) and text(checkout):
+            return revision_option(value, op, request_options(value, op, chat, checkout))
         case _:
-            return Failure("invalid-request", "Supply operation continue/checkpoint/recover and stable chat and checkout identities.")
+            return Failure("invalid-request", "Supply operation continue/checkpoint/recover/revision and stable chat and checkout identities.")
+
+
+def revision_option(raw: dict, op: str, parsed: Request | Failure) -> Request | Failure:
+    if isinstance(parsed, Failure) or "expectedRevision" not in raw:
+        return parsed
+    match raw["expectedRevision"]:
+        case str() as token if op == "checkpoint" and re.fullmatch(r"[a-f0-9]{64}", token):
+            return replace(parsed, expected_revision=token)
+        case _:
+            return Failure("invalid-revision", "Supply expectedRevision only for a checkpoint, using the opaque token from the journal.")
 
 
 def request_options(raw: dict, op: str, chat: str, checkout: str) -> Request | Failure:

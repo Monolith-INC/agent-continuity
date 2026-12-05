@@ -6,12 +6,12 @@ import os
 import sys
 import tempfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 from session_codec import decode, document, encode, session
-from session_model import Failure, Ready, Request, Session, identity, plan
+from session_model import Failure, Ready, Request, Revision, Session, identity, plan
 
 
 @dataclass(frozen=True)
@@ -40,15 +40,29 @@ def read_record(path: Path, chat: str | None) -> File:
                 return File(path.name, "symlink", Failure("unsafe-record", "Preserve the symbolic link; use a regular session record."))
             case False:
                 raw = path.read_bytes()
-                parsed = session(decode(raw.decode("utf-8")))
+                parsed = decode_record(raw)
                 valid = isinstance(parsed, Session) and (chat is None or parsed.chat == chat) and identity(parsed.chat) == path.parent.name and f"{parsed.id}.json" == path.name
                 return File(path.name, identity(raw.hex()), parsed if valid else Failure("unreadable-record", "Preserve this record and recover from readable evidence."))
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return File(path.name, "unreadable", Failure("unreadable-record", "Check access to this record; continue from readable evidence."))
 
 
+def decode_record(raw: bytes) -> Session | Failure:
+    try:
+        return session(decode(raw.decode("utf-8")))
+    except UnicodeError:
+        return Failure("unreadable-record", "Preserve this record and recover from readable evidence.")
+
+
+def record_paths(directory: Path) -> tuple[Path, ...]:
+    try:
+        return tuple(sorted(path for path in directory.iterdir() if path.name.endswith(".json")))
+    except FileNotFoundError:
+        return ()
+
+
 def observe(directory: Path, chat: str) -> Observed:
-    records = tuple(read_record(p, chat) for p in sorted(directory.glob("*.json")))
+    records = tuple(read_record(p, chat) for p in record_paths(directory))
     return Observed(tuple(r.parsed for r in records if isinstance(r.parsed, Session)),
                     tuple(f"{r.name}:{r.digest}" for r in records if isinstance(r.parsed, Failure)),
                     tuple((r.name, r.digest) for r in records))
@@ -114,7 +128,11 @@ def save(directory: Path, snapshots: tuple[Session, ...]) -> tuple[str, ...]:
     return tuple(str(atomic_write(directory / f"{s.id}.json", encode(document(s)))) for s in snapshots)
 
 
-def execute(project: Path, root: Path, request: Request, now: int) -> Ready | Failure:
+def revision_token(request: Request, versions: tuple[tuple[str, str], ...]) -> str:
+    return identity(encode(("journal-revision-v1", request.chat, request.checkout, versions)))
+
+
+def execute(project: Path, root: Path, request: Request, now: int) -> Ready | Revision | Failure:
     try:
         return run_safe(project, root, request, now) if safe_directory(project, root) else Failure(
             "unsafe-root", "Choose a journal directory within the project, without symbolic links.")
@@ -122,11 +140,13 @@ def execute(project: Path, root: Path, request: Request, now: int) -> Ready | Fa
         return Failure("storage-unavailable", "Progress was not confirmed saved. Preserve records, check directory access or another writer, and retry the same event identity; work may continue.")
 
 
-def run_safe(project: Path, root: Path, request: Request, now: int) -> Ready | Failure:
+def run_safe(project: Path, root: Path, request: Request, now: int) -> Ready | Revision | Failure:
     directory = root / identity(request.chat)
     match safe_directory(project, directory):
         case False:
             return Failure("unsafe-chain", "Preserve the existing path and choose a regular journal directory.")
+        case True if request.operation == "revision":
+            return Revision(revision_token(request, observe(directory, request.chat).versions))
         case True:
             directory.mkdir(parents=True, exist_ok=True)
             return run_locked(directory, request, now)
@@ -136,7 +156,8 @@ def run_locked(directory: Path, request: Request, now: int) -> Ready | Failure:
     with exclusive(directory / ".writer.lock"):
         observed = observe(directory, request.chat)
         seed = project_seed(directory.parent, request) if not observed.sessions else None
-        return persist(directory, request, observed, plan(request, observed.sessions, observed.issues, now, seed))
+        result = plan(request, observed.sessions, observed.issues, now, seed, revision_token(request, observed.versions))
+        return persist(directory, request, observed, result)
 
 
 def project_seed(root: Path, request: Request) -> Session | None:
@@ -153,12 +174,18 @@ def persist(directory: Path, request: Request, observed: Observed, result: Ready
             return result
         case Ready() if observe(directory, request.chat).versions != observed.versions:
             return Failure("concurrent-change", "Another writer changed session evidence. Reload and retry the same event; do not overwrite it.")
+        case Ready(disposition="already-recorded"):
+            return result
         case Ready() if any(f"{s.id}.json" in dict(observed.versions) and s.id not in {r.id for r in observed.sessions} for s in result.writes):
             return Failure("occupied-record", "A new session path is already occupied by unreadable evidence. Preserve it and retry continuation with the current clock.")
         case Ready():
             save(directory, result.writes)
-            return result
+            versions = dict(observed.versions) | {
+                f"{saved.id}.json": identity(encode(document(saved)).encode("utf-8").hex())
+                for saved in result.writes
+            }
+            return replace(result, revision=revision_token(request, tuple(sorted(versions.items()))))
 
 
-def session_task(project: Path, root: Path, request: Request, now: int) -> Callable[[], Ready | Failure]:
+def session_task(project: Path, root: Path, request: Request, now: int) -> Callable[[], Ready | Revision | Failure]:
     return lambda: execute(project, root, request, now)
