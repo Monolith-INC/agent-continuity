@@ -4,7 +4,7 @@
 [![Tag](https://img.shields.io/github/v/tag/Monolith-INC/agent-continuity?label=latest%20tag)](https://github.com/Monolith-INC/agent-continuity/tags)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-plugin-1f6feb?logo=anthropic&logoColor=white)](https://code.claude.com/docs/en/plugins)
 [![Obsidian](https://img.shields.io/badge/Obsidian-vault%20native-7c3aed?logo=obsidian&logoColor=white)](https://obsidian.md/)
-[![Version](https://img.shields.io/badge/plugin-v0.14.0-0ea5e9)](./.plugin/plugin.json)
+[![Version](https://img.shields.io/badge/plugin-v0.15.0-0ea5e9)](./.plugin/plugin.json)
 
 **Durable knowledge for coding agents.** Pair your repository with an Obsidian vault so agents keep orientation, tickets, style, and architecture context across sessions—instead of rediscovering the project every time.
 
@@ -12,9 +12,24 @@
 
 `session-continue`, `session-checkpoint` and `session-recover` provide a shared, local journal runtime. They restore orientation, decisions, evidence and unfinished work; deduplicate checkpoint retries; link continuations at eight elapsed hours; and recover readable context while preserving damaged records. New chats can pick up the latest checkpoint in the same checkout without modifying another chat's session.
 
-The project supplies its language, journal location and shared knowledge settings. No Obsidian application, tracker login or extra Python package is needed for the session runtime. Existing vault journals remain available as evidence. Persistence failures report a recovery and let the work proceed; these skills install no write gates or automatic event hooks.
+The project supplies its language, journal location and shared knowledge settings. No Obsidian application, tracker login or extra Python package is needed for the session runtime. Existing vault journals remain available as evidence. Persistence failures report a recovery and let the work proceed; these skills install no write gates. Automatic lifecycle capture requires separate, owner-managed project setup.
 
-The seven checkpoint kinds are first file edit, commit, history change, task start/end, push, review and session end. Invoke them explicitly or through verified host/workflow boundaries; installation alone does not establish automatic capture. See the [public session protocol](skills/session-continue/references/protocol.md).
+The seven checkpoint kinds are first file edit, commit, history change, task start/end, push, review and session end. Invoke them explicitly or through verified host/workflow boundaries. See the [public session protocol](skills/session-continue/references/protocol.md).
+
+### Optional project lifecycle hooks
+
+A project owner can opt in to managed Claude Code or Codex hooks with `scripts/project-hooks.py`. Its `install`, `inspect`, `repair`, `upgrade` and `remove` commands take `--project PATH` and `--host {codex,claude}`. Installation also requires `--root RELATIVE`; repair and upgrade reuse the stored root. Here `--root` is the project-relative journal directory. Run the script from an installed or source copy of Agent Continuity. For example:
+
+```bash
+python3 scripts/project-hooks.py install --project /path/to/project --host codex --root AI_Codex/Agent_Sessions
+python3 scripts/project-hooks.py inspect --project /path/to/project --host codex
+```
+
+Installation of the plugin alone does not enable these project hooks; the host must support and trust its project hook configuration.
+
+The project hooks call the existing journal runtime. `SessionStart` continues the journal; `Stop` conditionally records a checkpoint when the required host identity and complete progress are available. Codex uses a turn ID and Claude uses a prompt ID for the stop event. Missing IDs, incomplete progress or an empty journal progress snapshot skip the checkpoint. The hooks do not read or persist raw transcripts. The existing vault orientation hook remains separate; the lifecycle hook does not inject a second copy of that orientation.
+
+Only one integration should own these lifecycle events in a project. If Unified Plugin Framework already manages equivalent hooks, coordinate retirement of its integration before enabling these hooks; do not run both owners at once. The installer refuses a legacy `codex-continuity.py` entry or an unowned `lifecycle.py` entry. It does not verify host trust; inspect the project configuration and host trust settings after setup. Unsupported hosts, disabled hooks and skipped events require explicit session skills or another verified workflow boundary.
 
 ### Claude Code
 
@@ -490,7 +505,7 @@ Deep dives:
 
 ## Versioning & releases
 
-Plugin version is declared in [`VERSION`](./VERSION), [`.plugin/plugin.json`](./.plugin/plugin.json), and the Claude marketplace/plugin manifests (lockstep-checked by `scripts/validate.sh`). Release tags follow `agent-continuity--vX.Y.Z`.
+Plugin version is declared in [`VERSION`](./VERSION), [`.plugin/plugin.json`](./.plugin/plugin.json), and the Claude marketplace/plugin manifests (lockstep-checked by `scripts/validate.sh`). Recent release tags use `vX.Y.Z`; older releases also use `agent-continuity--vX.Y.Z`.
 
 ---
 
