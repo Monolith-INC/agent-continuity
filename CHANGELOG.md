@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.0
+
+- Add owner-managed, project-scoped Claude Code and Codex lifecycle hooks for session continuation and conditional checkpoints.
+- Provide commands to inspect, install, repair, upgrade and remove the managed hook configuration.
+
 ## 0.14.0
 
 - Read a journal revision without creating session files.

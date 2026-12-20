@@ -1,6 +1,6 @@
 # Session protocol v1
 
-The public entry point is `skills/session-continue/scripts/session.py`. Python 3.10+ and its standard library are sufficient. All operations use the same planner and file interpreter. The project supplies settings; this runtime makes no tracker calls and installs no hooks.
+The public entry point is `skills/session-continue/scripts/session.py`. Python 3.10+ and its standard library are sufficient. All operations use the same planner and file interpreter. The project supplies settings; this runtime makes no tracker calls. Optional project lifecycle hooks use this same runtime and require separate owner-managed setup.
 
 Example request:
 
@@ -38,4 +38,4 @@ Journals live at `<root>/<sha256(chat)>/<session-id>.json`. Each session holds i
 
 Atomic replacement preserves the previous readable file on an interrupted write. One nonblocking process-scoped lock protects each chat chain; process termination releases it. A rollover writes the closed predecessor before the successor. If interrupted between those writes, replay starts from that closed predecessor and completes continuation without losing its progress. A suppressed repeated file edit keeps an identity/digest receipt without duplicating its progress, including across rollover. Unreadable records are left in place and their fingerprints are carried into the recovery record, so unchanged damage is reported once. A new session cannot overwrite an occupied unreadable destination. No retention or deletion occurs.
 
-Existing Markdown journals are not automatically migrated. They can be linked as evidence in progress. Do not claim archived sessions, freshness of source documents, knowledge incorporation, or automatic host event capture on the strength of this protocol.
+Existing Markdown journals are not automatically migrated. They can be linked as evidence in progress. Do not claim archived sessions, freshness of source documents, knowledge incorporation, or universal automatic host event capture on the strength of this protocol. Optional lifecycle hooks cover only the supported and configured host events described in the README.
