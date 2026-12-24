@@ -18,11 +18,11 @@ The seven checkpoint kinds are first file edit, commit, history change, task sta
 
 ### Optional project lifecycle hooks
 
-A project owner can opt in to managed Claude Code or Codex hooks with `scripts/project-hooks.py`. Its `install`, `inspect`, `repair`, `upgrade` and `remove` commands take `--project PATH` and `--host {codex,claude}`. Installation also requires `--root RELATIVE`; repair and upgrade reuse the stored root. Here `--root` is the project-relative journal directory. Run the script from an installed or source copy of Agent Continuity. For example:
+A project owner can opt in to managed Claude Code or Codex hooks with `scripts/project-hooks.py`. Its `install`, `inspect`, `repair`, `upgrade` and `remove` commands take `--project PATH` and `--host {codex,claude}`. Installation also requires `--root RELATIVE`; repair and upgrade reuse the stored root. Here `--root` is the project-relative journal directory. Run the script from an installed or source copy of Agent Continuity. When a Codex config.toml exists, use Python 3.11 or newer for TOML parsing. The owner uses the existing single hook representation: JSON by default, or exact marked inline TOML groups when inline hooks already exist. Competing registries, a changed managed format, edited or unproven inline groups, or unsupported TOML edits are refused before mutation. Repair can restore a completely missing marked group using the owner receipt; removal preserves unrelated hook bytes. For example:
 
 ```bash
-python3 scripts/project-hooks.py install --project /path/to/project --host codex --root AI_Codex/Agent_Sessions
-python3 scripts/project-hooks.py inspect --project /path/to/project --host codex
+python3.12 scripts/project-hooks.py install --project /path/to/project --host codex --root AI_Codex/Agent_Sessions
+python3.12 scripts/project-hooks.py inspect --project /path/to/project --host codex
 ```
 
 Installation of the plugin alone does not enable these project hooks; the host must support and trust its project hook configuration.

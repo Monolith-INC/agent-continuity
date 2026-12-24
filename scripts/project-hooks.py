@@ -46,6 +46,8 @@ def valid_state(state: dict, host: str, project: Path) -> bool:
         parts = shlex.split(command)
         root = state["root"]
         return (state.get("schema") == 1 and state.get("host") == host
+                and state.get("format", "json") in ("json", "toml")
+                and (host == "codex" or state.get("format", "json") == "json")
                 and state["entry"] == {"hooks": [{"type": "command", "command": command}]}
                 and len(parts) == 8 and parts[0] == "python3"
                 and Path(parts[1]).as_posix().endswith("/skills/session-continue/scripts/lifecycle.py")
@@ -63,6 +65,83 @@ def config_paths(project: Path, host: str) -> tuple[Path, ...]:
     if host == "codex":
         return (project / ".codex/hooks.json", project / ".codex/config.toml")
     return (project / ".claude/settings.local.json", project / ".claude/settings.json")
+
+
+def parse_toml(text: str, path: Path) -> dict:
+    try:
+        import tomllib
+    except ImportError as error:
+        raise ValueError(f"Python 3.11+ is required to inspect Codex TOML at {path}") from error
+    try:
+        return tomllib.loads(text)
+    except ValueError as error:
+        raise ValueError(f"invalid TOML at {path}: {error}") from error
+
+
+def select_registry(project: Path, host: str, state: dict) -> tuple[tuple[Path, ...], str]:
+    paths = config_paths(project, host)
+    if any(path.is_symlink() or not path.parent.resolve().is_relative_to(project) or (path.exists() and not path.is_file()) for path in paths):
+        raise ValueError("configuration paths must be regular files inside the project and cannot be symlinks")
+    inline = host == "codex" and paths[1].is_file() and "hooks" in parse_toml(paths[1].read_text(encoding="utf-8"), paths[1])
+    if inline and paths[0].exists():
+        raise ValueError(f"competing hook registries: {paths[0]} and {paths[1]}")
+    format = "toml" if inline else "json"
+    if state and state.get("format", "json") != format:
+        raise ValueError("managed registration format changed; preserve and reconcile it before proceeding")
+    return ((paths[1], paths[0]) if inline else paths), format
+
+
+def inline_markers(event: str) -> tuple[str, str]:
+    return f"\n# BEGIN Agent Continuity managed {event}\n", f"# END Agent Continuity managed {event}\n"
+
+
+def inline_block(event: str, group: dict) -> str:
+    start, end = inline_markers(event)
+    command = json.dumps(group["hooks"][0]["command"], ensure_ascii=False)
+    return start + f"[[hooks.{event}]]\n[[hooks.{event}.hooks]]\ntype = \"command\"\ncommand = {command}\n" + end
+
+
+def inline_edit(path: Path, original: str, settings: dict, old: dict | None, new: dict | None, repair: bool) -> str:
+    expected = updated(settings, old, new, repair)
+    candidate = original
+    for event in EVENTS:
+        start, end = inline_markers(event)
+        marker_present = start.strip() in original or end.strip() in original
+        existing = inline_block(event, old) if old is not None else None
+        if marker_present:
+            if existing is None or original.count(existing) != 1 or original.count(start.strip()) != 1 or original.count(end.strip()) != 1:
+                raise ValueError(f"edited or unproven managed inline {event} hook in {path}")
+            candidate = candidate.replace(existing, inline_block(event, new) if new is not None else "", 1)
+        elif old is not None and (groups(settings, event).count(old) or not repair):
+            raise ValueError(f"missing exact managed inline {event} block in {path}; reconcile before changing")
+        elif new is not None:
+            candidate += inline_block(event, new)
+    expected_hooks = expected.get("hooks", {})
+    parsed = parse_toml(candidate, path)
+    # Empty inline hook tables may disappear after removing the last managed block.
+    if not expected_hooks and not parsed.get("hooks", {}):
+        expected = {key: value for key, value in expected.items() if key != "hooks"}
+        parsed = {key: value for key, value in parsed.items() if key != "hooks"}
+    if parsed != expected:
+        raise ValueError(f"cannot edit inline hooks losslessly in {path}; preserve the file")
+    return candidate
+
+
+def atomic_text(path: Path, expected: str, value: str) -> None:
+    if expected == value:
+        return
+    if path.is_symlink() or path.read_bytes().decode("utf-8") != expected:
+        raise ValueError(f"configuration changed while planning: {path}")
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(value)
+    try:
+        os.chmod(temporary, path.stat().st_mode & 0o777)
+        if path.is_symlink() or path.read_bytes().decode("utf-8") != expected:
+            raise ValueError(f"configuration changed while preparing: {path}")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def validate_other_sources(paths: tuple[Path, ...]) -> None:
@@ -108,25 +187,42 @@ def execute(args: argparse.Namespace) -> dict:
     project = Path(args.project).expanduser().resolve()
     if not project.is_dir():
         raise ValueError(f"project is not a directory: {project}")
-    paths = config_paths(project, args.host)
     marker = project / ".agent-continuity" / f"project-hooks-{args.host}.json"
-    if any(path.is_symlink() or not path.parent.resolve().is_relative_to(project) for path in (paths[0], marker)):
+    if marker.is_symlink() or not marker.parent.resolve().is_relative_to(project):
         raise ValueError("settings and registration paths must remain inside the project and cannot be symlinks")
-    settings = read_object(paths[0])
     state = read_object(marker)
     if state and not valid_state(state, args.host, project):
         raise ValueError(f"unrecognized managed state: {marker}")
+    paths, format = select_registry(project, args.host, state)
+    raw = paths[0].read_bytes().decode("utf-8") if format == "toml" else ""
+    settings = parse_toml(raw, paths[0]) if format == "toml" else read_object(paths[0])
     old = state.get("entry")
+
+    def write_settings(new: dict | None, repair: bool) -> str | None:
+        if format == "toml":
+            candidate = inline_edit(paths[0], raw, settings, old, new, repair)
+            atomic_text(paths[0], raw, candidate)
+            return candidate
+        atomic_write(paths[0], updated(settings, old, new, repair))
+        return None
     if args.action == "inspect":
+        if format == "toml":
+            inline_edit(paths[0], raw, settings, old, old, True)
         count = {event: groups(settings, event).count(old) if old else 0 for event in EVENTS}
         return {"host": args.host, "settings": str(paths[0]), "registered": bool(state), "entries": count, "disabled_in_settings": settings.get("disableAllHooks") is True, "trust": "Host trust and policy must be checked in the host."}
     validate_other_sources(paths)
     if args.action != "install" and not state:
         raise ValueError("no managed registration found")
     if args.action == "remove":
-        result = updated(settings, old, None, False)
-        atomic_write(paths[0], result)
-        marker.unlink()
+        candidate = write_settings(None, False)
+        try:
+            marker.unlink()
+        except OSError:
+            if candidate is not None:
+                atomic_text(paths[0], candidate, raw)
+            else:
+                atomic_write(paths[0], settings)
+            raise
         return {"status": "removed", "host": args.host, "trust": "Host may require remaining hooks to be reviewed again."}
     root = args.root if args.root is not None else state.get("root")
     if (not isinstance(root, str) or not root or Path(root).is_absolute()
@@ -135,17 +231,22 @@ def execute(args: argparse.Namespace) -> dict:
     if args.action == "install" and state:
         if args.root != state.get("root") or old != entry(args.host, project, args.root):
             raise ValueError("existing registration differs; use upgrade or repair")
-        updated(settings, old, old, False)
+        if format == "toml":
+            inline_edit(paths[0], raw, settings, old, old, False)
+        else:
+            updated(settings, old, old, False)
         return {"status": "already-installed", "host": args.host, "settings": str(paths[0])}
     if not BRIDGE.is_file():
         raise ValueError(f"missing lifecycle bridge: {BRIDGE}")
     new = entry(args.host, project, root)
-    result = updated(settings, old, new, args.action == "repair")
-    atomic_write(paths[0], result)
+    candidate = write_settings(new, args.action == "repair")
     try:
-        atomic_write(marker, {"schema": 1, "host": args.host, "root": root, "entry": new})
+        atomic_write(marker, {"schema": 1, "host": args.host, "root": root, "entry": new, **({"format": "toml"} if format == "toml" else {})})
     except OSError:
-        atomic_write(paths[0], settings)
+        if candidate is not None:
+            atomic_text(paths[0], candidate, raw)
+        else:
+            atomic_write(paths[0], settings)
         raise
     return {"status": {"install": "installed", "repair": "repaired", "upgrade": "upgraded"}[args.action], "host": args.host, "settings": str(paths[0]), "trust": "Review and trust hooks in the host; policy may disable them."}
 
