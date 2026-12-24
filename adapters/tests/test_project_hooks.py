@@ -10,6 +10,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import re
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
@@ -114,6 +119,50 @@ class ProjectHooksTests(unittest.TestCase):
             self.assertEqual(json.loads(config.read_text()), original)
             self.assertEqual(os.stat(config).st_mode & 0o777, 0o640)
             self.assertFalse((project / ".agent-continuity/project-hooks-codex.json").exists())
+
+    @unittest.skipIf(tomllib is None, "TOML hooks require Python 3.11+")
+    def test_inline_review_first_install_repair_upgrade_remove_preserves_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            config = project / ".codex/config.toml"
+            config.parent.mkdir()
+            original = 'model = "example"\n# preserve\n[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "review-owner"\ntimeout = 47\n'
+            config.write_text(original)
+            self.assertEqual(self.invoke(project, "codex", "install", "--root", "sessions").returncode, 0)
+            installed = config.read_text()
+            self.assertTrue(installed.startswith(original))
+            self.assertFalse((project / ".codex/hooks.json").exists())
+            self.assertEqual(tomllib.loads(installed)["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 47)
+            result = self.invoke(project, "codex", "inspect")
+            self.assertEqual(json.loads(result.stdout)["entries"], {"SessionStart": 1, "Stop": 1})
+            self.assertEqual(self.invoke(project, "codex", "install", "--root", "sessions").returncode, 0)
+            self.assertEqual(config.read_text(), installed)
+            config.write_text(re.sub(r"\n# BEGIN Agent Continuity managed Stop\n.*?# END Agent Continuity managed Stop\n", "", installed, flags=re.S))
+            self.assertEqual(self.invoke(project, "codex", "repair").returncode, 0)
+            self.assertEqual(config.read_text(), installed)
+            self.assertEqual(self.invoke(project, "codex", "upgrade", "--root", "new-sessions").returncode, 0)
+            self.assertEqual(self.invoke(project, "codex", "remove").returncode, 0)
+            self.assertEqual(config.read_text(), original)
+            self.assertFalse((project / ".codex/hooks.json").exists())
+
+    @unittest.skipIf(tomllib is None, "TOML hooks require Python 3.11+")
+    def test_inline_conflicting_registry_and_edited_managed_block_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            config = project / ".codex/config.toml"
+            config.parent.mkdir()
+            config.write_text('[[hooks.PreToolUse]]\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "review"\n')
+            self.assertEqual(self.invoke(project, "codex", "install", "--root", "sessions").returncode, 0)
+            original = config.read_text()
+            config.write_text(original.replace('--root sessions', '--root edited'))
+            before = config.read_text()
+            for action in ("repair", "upgrade", "remove", "inspect"):
+                self.assertNotEqual(self.invoke(project, "codex", action).returncode, 0)
+                self.assertEqual(config.read_text(), before)
+            config.write_text(original)
+            (project / ".codex/hooks.json").write_text("{}")
+            self.assertNotEqual(self.invoke(project, "codex", "repair").returncode, 0)
+            self.assertEqual(config.read_text(), original)
 
     def test_packaged_installer_is_present(self):
         from _build_lib import repo_root, run_build, fold

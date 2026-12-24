@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.1
+
+- Respect existing Codex inline TOML hooks without creating a competing JSON registry.
+- Preserve unrelated settings and manage exact receipt-bound lifecycle groups through install, inspect, repair, upgrade and removal.
+
 ## 0.15.0
 
 - Add owner-managed, project-scoped Claude Code and Codex lifecycle hooks for session continuation and conditional checkpoints.
