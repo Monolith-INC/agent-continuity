@@ -4,7 +4,7 @@
 [![Tag](https://img.shields.io/github/v/tag/Monolith-INC/agent-continuity?label=latest%20tag)](https://github.com/Monolith-INC/agent-continuity/tags)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-plugin-1f6feb?logo=anthropic&logoColor=white)](https://code.claude.com/docs/en/plugins)
 [![Obsidian](https://img.shields.io/badge/Obsidian-vault%20native-7c3aed?logo=obsidian&logoColor=white)](https://obsidian.md/)
-[![Version](https://img.shields.io/badge/plugin-v0.15.1-0ea5e9)](./.plugin/plugin.json)
+[![Version](https://img.shields.io/badge/plugin-v0.15.2-0ea5e9)](./.plugin/plugin.json)
 
 **Durable knowledge for coding agents.** Pair your repository with an Obsidian vault so agents keep orientation, tickets, style, and architecture context across sessions—instead of rediscovering the project every time.
 
@@ -18,7 +18,7 @@ The seven checkpoint kinds are first file edit, commit, history change, task sta
 
 ### Optional project lifecycle hooks
 
-A project owner can opt in to managed Claude Code or Codex hooks with `scripts/project-hooks.py`. Its `install`, `inspect`, `repair`, `upgrade` and `remove` commands take `--project PATH` and `--host {codex,claude}`. Installation also requires `--root RELATIVE`; repair and upgrade reuse the stored root. Here `--root` is the project-relative journal directory. Run the script from an installed or source copy of Agent Continuity. When a Codex config.toml exists, use Python 3.11 or newer for TOML parsing. The owner uses the existing single hook representation: JSON by default, or exact marked inline TOML groups when inline hooks already exist. Competing registries, a changed managed format, edited or unproven inline groups, or unsupported TOML edits are refused before mutation. Repair can restore a completely missing marked group using the owner receipt; removal preserves unrelated hook bytes. For example:
+A project owner can opt in to managed Claude Code or Codex hooks with `scripts/project-hooks.py`. Its `install`, `inspect`, `repair`, `upgrade` and `remove` commands take `--project PATH` and `--host {codex,claude}`. Installation also requires `--root RELATIVE`; repair and upgrade reuse the stored root. Here `--root` is the project-relative journal directory. Run the script from an installed or source copy of Agent Continuity. When a Codex config.toml exists, use Python 3.11 or newer for TOML parsing. The owner uses the existing single hook representation: JSON by default, or exact marked inline TOML groups when inline hooks already exist. Competing registries, a changed managed format, edited or unproven inline groups, or unsupported TOML edits are refused before mutation. Repair can restore a completely missing marked group using the owner receipt; removal preserves unrelated hook bytes. For an untracked project receipt, registration maintains an exact anchored exclusion in the repository-local Git exclude file when needed. Inspect reports the receipt status without writing; repair or upgrade restores a missing exclusion. Tracked receipts and existing ignore rules are respected. Removal retains the private exclusion so reinstall remains safe; unrelated files and journal data are not excluded. For example:
 
 ```bash
 python3.12 scripts/project-hooks.py install --project /path/to/project --host codex --root AI_Codex/Agent_Sessions
