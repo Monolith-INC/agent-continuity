@@ -26,6 +26,106 @@ class ProjectHooksTests(unittest.TestCase):
     def invoke(self, project, host, action, *extra):
         return subprocess.run([sys.executable, str(SCRIPT), action, "--project", str(project), "--host", host, *extra], text=True, capture_output=True)
 
+    def git(self, project, *args):
+        result = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_native_git_receipt_exclusion_lifecycle(self):
+        for host in ("codex", "claude"):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as temporary:
+                project = Path(temporary)
+                self.git(project, "init", "-q")
+                exclude = project / ".git/info/exclude"
+                original = b"# user private rule\r\n/private-file"  # no terminal newline
+                exclude.write_bytes(original)
+                exclude.chmod(0o640)
+                marker = project / f".agent-continuity/project-hooks-{host}.json"
+                pattern = f"/.agent-continuity/project-hooks-{host}.json".encode()
+                self.assertEqual(json.loads(self.invoke(project, host, "inspect").stdout)["receipt_git_status"], "missing")
+                self.assertEqual(exclude.read_bytes(), original)
+                result = self.invoke(project, host, "install", "--root", "sessions")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["receipt_git_status"], "excluded")
+                expected = original + b"\n" + pattern + b"\n"
+                self.assertEqual(exclude.read_bytes(), expected)
+                self.assertEqual(exclude.stat().st_mode & 0o777, 0o640)
+                self.assertNotIn(marker.name, self.git(project, "status", "--porcelain", "-uall"))
+                other = marker.parent / "user-owned.txt"
+                other.write_text("private but not owned by Continuity")
+                self.assertIn(other.name, self.git(project, "status", "--porcelain", "-uall"))
+                self.assertEqual(self.invoke(project, host, "install", "--root", "sessions").returncode, 0)
+                self.assertEqual(exclude.read_bytes(), expected)
+                # An existing 0.15.1 install lacks the rule. Inspect is read-only.
+                exclude.write_bytes(original)
+                self.assertEqual(json.loads(self.invoke(project, host, "inspect").stdout)["receipt_git_status"], "missing")
+                self.assertEqual(exclude.read_bytes(), original)
+                self.assertIn(marker.name, self.git(project, "status", "--porcelain", "-uall"))
+                self.assertEqual(self.invoke(project, host, "repair").returncode, 0)
+                self.assertEqual(exclude.read_bytes(), expected)
+                exclude.write_bytes(original)
+                self.assertEqual(self.invoke(project, host, "upgrade").returncode, 0)
+                self.assertEqual(exclude.read_bytes(), expected)
+                self.assertEqual(self.invoke(project, host, "remove").returncode, 0)
+                self.assertFalse(marker.exists())
+                self.assertEqual(exclude.read_bytes(), expected)
+
+    def test_tracked_receipt_and_existing_user_exclusion_are_not_changed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            self.git(project, "init", "-q")
+            exclude = project / ".git/info/exclude"
+            rule = b"/.agent-continuity/project-hooks-codex.json\n"
+            exclude.write_bytes(rule)
+            self.assertEqual(self.invoke(project, "codex", "install", "--root", "sessions").returncode, 0)
+            self.assertEqual(exclude.read_bytes(), rule)
+            self.git(project, "add", "-f", ".agent-continuity/project-hooks-codex.json")
+            exclude.write_bytes(b"# preserve\n")
+            result = self.invoke(project, "codex", "repair")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["receipt_git_status"], "tracked")
+            self.assertEqual(exclude.read_bytes(), b"# preserve\n")
+
+    def test_subproject_exclusion_is_anchored_and_literal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.git(root, "init", "-q")
+            project = root / "application [1]"
+            project.mkdir()
+            result = self.invoke(project, "codex", "install", "--root", "sessions")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outsider = root / "application 1/.agent-continuity/project-hooks-codex.json"
+            outsider.parent.mkdir(parents=True)
+            outsider.write_text("not the managed receipt")
+            status = self.git(root, "status", "--porcelain", "-uall")
+            self.assertIn("application 1/.agent-continuity/project-hooks-codex.json", status)
+            self.assertNotIn("application [1]/.agent-continuity/project-hooks-codex.json", status)
+
+    def test_conflicting_ignore_and_lock_refuse_before_registration_then_repair(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            self.git(project, "init", "-q")
+            exclude = project / ".git/info/exclude"
+            old = exclude.read_bytes()
+            lock = exclude.with_name("exclude.lock")
+            lock.write_text("other operation")
+            result = self.invoke(project, "codex", "install", "--root", "sessions")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(lock.read_text(), "other operation")
+            self.assertEqual(exclude.read_bytes(), old)
+            self.assertFalse((project / ".codex/hooks.json").exists())
+            lock.unlink()
+            ignore = project / ".gitignore"
+            ignore.write_text("!/.agent-continuity/project-hooks-codex.json\n")
+            result = self.invoke(project, "codex", "install", "--root", "sessions")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("overridden", result.stderr)
+            self.assertFalse((project / ".codex/hooks.json").exists())
+            expected = exclude.read_bytes()
+            ignore.write_text("# conflict resolved by owner\n")
+            self.assertEqual(self.invoke(project, "codex", "install", "--root", "sessions").returncode, 0)
+            self.assertEqual(exclude.read_bytes(), expected)
+
     def test_lifecycle_preserves_unrelated_hooks(self):
         for host in ("codex", "claude"):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as temporary:

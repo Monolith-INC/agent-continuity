@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.2
+
+- Keep the machine-local project hook registration receipt out of untracked Git changes through an exact repository-local exclusion. Native inspect detects missing exclusions; install, repair and upgrade reconcile them without ignoring unrelated files or modifying tracked ignore rules.
+
 ## 0.15.1
 
 - Respect existing Codex inline TOML hooks without creating a competing JSON registry.

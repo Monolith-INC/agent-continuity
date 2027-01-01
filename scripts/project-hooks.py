@@ -7,6 +7,8 @@ import argparse
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -161,6 +163,73 @@ def atomic_write(path: Path, value: dict) -> None:
     os.replace(temporary, path)
 
 
+def receipt_git_status(project: Path, marker: Path, repair: bool = False) -> str:
+    """Maintain only this machine-local receipt's repository-local exclusion."""
+    if shutil.which("git") is None:
+        if any((parent / ".git").exists() for parent in (project, *project.parents)):
+            raise ValueError("Git is required to verify the project receipt's local exclusion")
+        return "not-git"
+
+    def git(*arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(project), *arguments], capture_output=True,
+                              env={**os.environ, "LC_ALL": "C"})
+
+    def checked(result: subprocess.CompletedProcess) -> bytes:
+        if result.returncode:
+            raise ValueError(result.stderr.decode("utf-8", errors="replace").strip() or "Git receipt check failed")
+        return result.stdout
+
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode and b"not a git repository" in top.stderr:
+        return "not-git"
+    relative = marker.relative_to(Path(os.fsdecode(checked(top).rstrip(b"\n")))).as_posix()
+    local = marker.relative_to(project).as_posix()
+    tracked = git("--literal-pathspecs", "ls-files", "-z", "--", local)
+    if checked(tracked):
+        return "tracked"
+
+    def ignored() -> bool:
+        result = git("check-ignore", "-q", "--", local)
+        if result.returncode not in (0, 1):
+            checked(result)
+        return result.returncode == 0
+
+    if ignored():
+        return "excluded"
+    if not repair:
+        return "missing"
+
+    # Anchor against the Git worktree root (the project may be a subdirectory).
+    # Escape literal path characters so a project name cannot create a glob.
+    if any(character in relative for character in ("\n", "\r")):
+        raise ValueError("Cannot safely exclude the receipt: its path contains a newline")
+    pattern = "/" + "".join("\\" + character if character in "\\*?[] " else character for character in relative)
+    exclude = Path(os.fsdecode(checked(git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")).rstrip(b"\n")))
+    if exclude.is_symlink() or exclude.parent.is_symlink() or (exclude.exists() and not exclude.is_file()):
+        raise ValueError(f"Cannot safely update Git's local exclusion file: {exclude}")
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    before = exclude.read_bytes() if exclude.exists() else b""
+    rule = os.fsencode(pattern)
+    if rule not in before.splitlines():
+        # Use Git's conventional exclusive lock and preserve existing bytes/mode.
+        lock = exclude.with_name(exclude.name + ".lock")
+        handle = lock.open("xb")
+        try:
+            with handle:
+                handle.write(before + (b"\n" if before and not before.endswith(b"\n") else b"") + rule + b"\n")
+            if exclude.exists():
+                os.chmod(lock, exclude.stat().st_mode & 0o777)
+            if exclude.is_symlink() or (exclude.read_bytes() if exclude.exists() else b"") != before:
+                raise ValueError(f"Git local exclusions changed while planning: {exclude}; retry registration")
+            os.replace(lock, exclude)
+        except (OSError, ValueError):
+            lock.unlink(missing_ok=True)
+            raise
+    if not ignored():
+        raise ValueError(f"Receipt exclusion is overridden for {relative}; reconcile the conflicting Git ignore rule and retry")
+    return "excluded"
+
+
 def updated(settings: dict, old: dict | None, new: dict | None, repair: bool) -> dict:
     hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict):
@@ -209,7 +278,7 @@ def execute(args: argparse.Namespace) -> dict:
         if format == "toml":
             inline_edit(paths[0], raw, settings, old, old, True)
         count = {event: groups(settings, event).count(old) if old else 0 for event in EVENTS}
-        return {"host": args.host, "settings": str(paths[0]), "registered": bool(state), "entries": count, "disabled_in_settings": settings.get("disableAllHooks") is True, "trust": "Host trust and policy must be checked in the host."}
+        return {"host": args.host, "settings": str(paths[0]), "registered": bool(state), "receipt_git_status": receipt_git_status(project, marker), "entries": count, "disabled_in_settings": settings.get("disableAllHooks") is True, "trust": "Host trust and policy must be checked in the host."}
     validate_other_sources(paths)
     if args.action != "install" and not state:
         raise ValueError("no managed registration found")
@@ -235,11 +304,20 @@ def execute(args: argparse.Namespace) -> dict:
             inline_edit(paths[0], raw, settings, old, old, False)
         else:
             updated(settings, old, old, False)
-        return {"status": "already-installed", "host": args.host, "settings": str(paths[0])}
+        git_status = receipt_git_status(project, marker, repair=True)
+        return {"status": "already-installed", "host": args.host, "settings": str(paths[0]), "receipt_git_status": git_status}
     if not BRIDGE.is_file():
         raise ValueError(f"missing lifecycle bridge: {BRIDGE}")
     new = entry(args.host, project, root)
-    candidate = write_settings(new, args.action == "repair")
+    # Validate the registration before changing any Git metadata. The exact
+    # local exclusion is safe to retain if a later receipt write needs retry.
+    repair = args.action == "repair"
+    if format == "toml":
+        inline_edit(paths[0], raw, settings, old, new, repair)
+    else:
+        updated(settings, old, new, repair)
+    git_status = receipt_git_status(project, marker, repair=True)
+    candidate = write_settings(new, repair)
     try:
         atomic_write(marker, {"schema": 1, "host": args.host, "root": root, "entry": new, **({"format": "toml"} if format == "toml" else {})})
     except OSError:
@@ -248,7 +326,7 @@ def execute(args: argparse.Namespace) -> dict:
         else:
             atomic_write(paths[0], settings)
         raise
-    return {"status": {"install": "installed", "repair": "repaired", "upgrade": "upgraded"}[args.action], "host": args.host, "settings": str(paths[0]), "trust": "Review and trust hooks in the host; policy may disable them."}
+    return {"status": {"install": "installed", "repair": "repaired", "upgrade": "upgraded"}[args.action], "host": args.host, "settings": str(paths[0]), "receipt_git_status": git_status, "trust": "Review and trust hooks in the host; policy may disable them."}
 
 
 def main() -> int:
